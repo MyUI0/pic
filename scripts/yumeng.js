@@ -1,6 +1,6 @@
 // Split candidate; no business network calls originate here.
 let result={};
-function diag(stage,result,error){try{console.log('[MengyouSplit-v1] '+JSON.stringify({stage,result,error}));}catch(_){}}
+function diag(stage,result,error,status){try{const o={stage,result,error}; if(Number.isInteger(status)&&status>=100&&status<=599)o.status=status; else if(stage==='widget_response')o.status=null; console.log('[MengyouSplit-v1] '+JSON.stringify(o));}catch(_){}}
 try {
 const _AL = (() => {
   const a = [];
@@ -296,6 +296,8 @@ function run() {
   }
   // Ordinary responses stay untouched. Without a request snapshot, an old nt
   // cannot safely be associated with the same state version (ABA race).
+  const responseStatus = Number($response.status);
+  diag("widget_response",!hasMarker ? "unmarked" : !id ? "invalid_marker" : "marked","none",responseStatus);
   if (!hasMarker || !id) return {};
   const rh=$response.headers||{};
   try {

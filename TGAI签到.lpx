@@ -1,6 +1,6 @@
 #!name=Heaizo 自动登录签到
-#!desc=捕获成功登录完整请求，定时自动登录获取新 Token 后签到。签名被服务端拒绝时需从 Telegram 重新打开，不保证永久无人值守。
-#!date=2026-10-20
+#!desc=保留完整登录请求，每次最多登录及签到各一次；失败仅报告安全错误码，不永久锁定。真实签名过期仍需从 Telegram 重开。
+#!date=2026-11-29
 #!author=AutoScript / local repair
 #!icon=https://chatclient.heaizo.com/favicon.ico
 #!loon_version=3.2.4(787)

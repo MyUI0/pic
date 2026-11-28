@@ -1,9 +1,10 @@
-#!name=萌友水电只读（实验）
-#!desc=仅四个普通水电查询；需 Loon 3.5.1(983)+ 与 HTTPS 解密，脚本从 GitHub 加载
+#!name=萌友水电只读（分流候选）
+#!desc=普通请求不缓存请求体；组件请求单独读取请求体。请先上传候选脚本并替换脚本地址，仅启用此插件。
 
 [Script]
-request if ${url} ~= /^https:\/\/gw2c\.yumeng\.work\/app2c\/(?:water_meter\/list_home_water_meter|electric_meter\/(?:list_home_electric_meter|get_home_electric_meter_info|list_power_day_usage))(?:\?[^#]*)?$/i && ${request.method} == "POST" then script("https://raw.githubusercontent.com/MyUI0/pic/main/scripts/yumeng.js") with tag="萌友水电请求", requires_body=true
-response if ${url} ~= /^https:\/\/gw2c\.yumeng\.work\/app2c\/(?:water_meter\/list_home_water_meter|electric_meter\/(?:list_home_electric_meter|get_home_electric_meter_info|list_power_day_usage))(?:\?[^#]*)?$/i && ${request.method} == "POST" then script("https://raw.githubusercontent.com/MyUI0/pic/main/scripts/yumeng.js") with tag="萌友水电响应"
+request if ${url} ~= /^https:\/\/gw2c\.yumeng\.work\/app2c\/(?:water_meter\/list_home_water_meter|electric_meter\/(?:list_home_electric_meter|get_home_electric_meter_info|list_power_day_usage))(?:\?[^#]*)?$/i && ${request.method} == "POST" && ${request.header['X-Mengyou-Widget']} == null then script("https://raw.githubusercontent.com/MyUI0/pic/main/scripts/yumeng.js") with tag="萌友普通请求-仅头", requires_body=false
+request if ${url} ~= /^https:\/\/gw2c\.yumeng\.work\/app2c\/(?:water_meter\/list_home_water_meter|electric_meter\/(?:list_home_electric_meter|get_home_electric_meter_info|list_power_day_usage))(?:\?[^#]*)?$/i && ${request.method} == "POST" && ${request.header['X-Mengyou-Widget']} ~= /^[\s\S]*$/ then script("https://raw.githubusercontent.com/MyUI0/pic/main/scripts/yumeng.js") with tag="萌友组件请求-含体", requires_body=true
+response if ${url} ~= /^https:\/\/gw2c\.yumeng\.work\/app2c\/(?:water_meter\/list_home_water_meter|electric_meter\/(?:list_home_electric_meter|get_home_electric_meter_info|list_power_day_usage))(?:\?[^#]*)?$/i && ${request.method} == "POST" then script("https://raw.githubusercontent.com/MyUI0/pic/main/scripts/yumeng.js") with tag="萌友响应-仅头", requires_body=false
 
 [Mitm]
 hostname = gw2c.yumeng.work

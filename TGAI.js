@@ -40,7 +40,7 @@
     ['accept','accept-language','content-type','origin','referer','user-agent','cookie',
       'sec-fetch-dest','sec-fetch-mode','sec-fetch-site'].forEach(function (k) { if (h[k]) captured[k] = h[k]; });
     var snapshot = {version:3, rawBody:$request.body, platId:plat, headers:captured,
-      token:result.data.token, capturedAt:Date.now(), blocked:false, retryAfter:0};
+      token:result.data.token, capturedAt:Date.now(), loginTimestamp:Object.prototype.hasOwnProperty.call(h, 'x-timestamp')};
     // Never merge with old-account cookies, tokens, or legacy partial payloads.
     if (!$persistentStore.write(JSON.stringify(snapshot), KEY)) {
       notify('保存失败', '请检查 Loon 本地存储后重新从 Telegram 打开。'); return;
@@ -57,10 +57,8 @@
       notify('需要重新捕获登录', '请启用捕获，从 Telegram 重新打开 Heaizo 并完成登录；旧版部分字段/仅 Token 配置不混合迁移。');
       end(); return;
     }
-    if (session.blocked) {
-      notify('登录签名已被拒绝', '已停止重复登录，请从 Telegram 重新打开并捕获成功登录。'); end(); return;
-    }
-    if (session.retryAfter > Date.now()) { notify('暂缓登录', '上次请求未确认，冷却期内不重复请求。'); end(); return; }
+    // Legacy lock/cooldown flags are ignored; never discard the captured body/token.
+    delete session.blocked; delete session.retryAfter;
     function current() { return $persistentStore.read(KEY) === original; }
     function save() {
       if (!current()) return false;
@@ -73,50 +71,59 @@
       h.accept = h.accept || 'application/json, text/plain, */*';
       h.origin = h.origin || BASE;
       h.referer = h.referer || BASE + '/NewHome?platId=' + encodeURIComponent(session.platId);
-      h.platid = session.platId; h['x-timestamp'] = String(Date.now());
+      h.platid = session.platId;
+      delete h['x-timestamp'];
+      if (sign || session.loginTimestamp === true) h['x-timestamp'] = String(Date.now());
       if (sign) { delete h['content-type']; h.token = session.token; }
       else h['content-type'] = h['content-type'] || 'application/json;charset=UTF-8';
       return h;
     }
-    function rejection(r, res) {
-      return status(r) === 401 || status(r) === 403 || (res && (Number(res.code) === 401 ||
-        (Number(res.code) === 400 && ['无效的登录令牌','登录令牌已过期'].indexOf(res.msg) >= 0)));
+    function numericCode(value, min, max) {
+      if (typeof value !== 'number' && typeof value !== 'string') return '';
+      if (!/^\d{1,6}$/.test(String(value))) return '';
+      var n = Number(value);
+      return n >= min && n <= max ? String(n) : '';
+    }
+    function failure(err, r, res, successShape) {
+      var http = numericCode(r && (r.status || r.statusCode), 100, 599);
+      var biz = numericCode(res && res.code, 0, 999999);
+      var category = err ? 'network' : !http ? 'invalid-response' : !ok(r) ? 'http' :
+        !res || typeof res !== 'object' || Array.isArray(res) || !biz ? 'invalid-response' :
+        res.code !== 1 ? 'business' : !successShape ? 'invalid-response' : '';
+      if (category === 'business' && biz === '400') {
+        if (res.msg === '登录令牌已过期') category = 'expired';
+        else if (res.msg === '无效的登录令牌') category = 'invalid-credential';
+      }
+      return category ? 'category=' + category + (http ? ' HTTP=' + http : '') +
+        (biz ? ' business=' + biz : '') + '；本次不重试，请在网站核实。' : '';
     }
     function signIn() {
       if (!current()) { notify('账号配置已变化', '取消本次签到，避免使用迟到的登录结果。'); end(); return; }
-      $httpClient.post({url:BASE + '/user/activity/signIn/h5', headers:headers(true), body:'', timeout:10000},
+      $httpClient.post({'auto-redirect':false, url:BASE + '/user/activity/signIn/h5', headers:headers(true), body:'', timeout:10000},
         function (err, r, data) {
           try {
             var res = parse(data);
-            if (err || !ok(r) || !res) { notify('签到未确认', '网络、HTTP 或响应异常；未重复签到，请在网站核实。'); return; }
-            if (res.code === 1 && typeof res.data === 'number' && isFinite(res.data))
-              notify('签到成功', '今日获得 ' + res.data + ' 积分');
-            else if (res.code === 0 && typeof res.msg === 'string' && /已签到|重复/.test(res.msg))
+            var detail = failure(err, r, res, res && typeof res.data === 'number' && isFinite(res.data));
+            if (!err && ok(r) && res && res.code === 0 && typeof res.msg === 'string' && /已签到|重复/.test(res.msg))
               notify('今日已签到', '无需重复操作。');
-            else notify('签到未确认', '业务响应异常；本次不再次登录或签到，请在网站核实。');
-          } catch (_) { notify('签到未确认', '处理响应失败，未重复请求。'); }
+            else if (detail) notify('签到未确认', detail);
+            else notify('签到成功', '今日获得 ' + res.data + ' 积分');
+          } catch (_) { notify('签到未确认', 'category=processing；处理响应失败，未重复请求。'); }
           finally { end(); }
         });
     }
-    // Persist cooldown before sending. One login per run; rejected signatures stay blocked.
-    session.retryAfter = Date.now() + 15 * 60 * 1000;
-    if (!save()) { notify('保存失败或账号已变化', '未发起登录，请检查本地配置。'); end(); return; }
-    $httpClient.post({url:BASE + PATH, headers:headers(false), body:session.rawBody, timeout:15000},
+    // At most one login and one sign-in per invocation; no persistent retry gate.
+    $httpClient.post({'auto-redirect':false, url:BASE + PATH, headers:headers(false), body:session.rawBody, timeout:15000},
       function (err, r, data) {
         try {
           if (!current()) { notify('账号配置已变化', '忽略迟到的登录结果，不执行签到。'); end(); return; }
           var res = parse(data);
-          if (!err && rejection(r, res)) {
-            session.blocked = true; save();
-            notify('需要新的 Telegram 登录签名', '服务端拒绝凭证；已停止重放，请从 Telegram 重新打开并捕获成功登录。'); end(); return;
-          }
-          if (err || !ok(r) || !res || res.code !== 1 || !res.data || !text(res.data.token)) {
-            notify('自动登录未确认', '网络、HTTP 或业务响应异常；本次不重试、不签到，15 分钟内不重复登录。'); end(); return;
-          }
+          var detail = failure(err, r, res, res && res.data && text(res.data.token));
+          if (detail) { notify('自动登录未确认', detail); end(); return; }
           session.token = res.data.token;
           if (!save()) { notify('保存失败或账号已变化', '未执行签到，请重新捕获登录。'); end(); return; }
           signIn();
-        } catch (_) { notify('登录处理失败', '未输出原始错误，未重复请求。'); end(); }
+        } catch (_) { notify('登录处理失败', 'category=processing；未输出原始错误，未重复请求。'); end(); }
       });
-  } catch (_) { notify('运行失败', '本地配置或请求异常；未输出原始错误详情。'); end(); }
+  } catch (_) { notify('运行失败', 'category=processing；本地配置或请求异常，未输出原始错误详情。'); end(); }
 })();

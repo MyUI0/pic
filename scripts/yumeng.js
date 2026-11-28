@@ -1,14 +1,6 @@
-// 诊断标记必须位于密码学初始化之前；记录失败不影响业务。
-let diagStart;
-try { diagStart = Date.now(); } catch (_) {}
-function diag(stage, result, error) {
-  try {
-    const elapsed = typeof diagStart === "number" ? Math.max(0, Date.now() - diagStart) : -1;
-    console.log("[MengyouDiag-v3] " + JSON.stringify({ stage, result, error, ms: Number.isFinite(elapsed) ? Math.round(elapsed) : -1 }));
-  } catch (_) {}
-}
-diag("start", "entered", "none");
-let result = {};
+// Split candidate; no business network calls originate here.
+let result={};
+function diag(stage,result,error){try{console.log('[MengyouSplit-v1] '+JSON.stringify({stage,result,error}));}catch(_){}}
 try {
 const _AL = (() => {
   const a = [];
@@ -231,138 +223,96 @@ function encryptBody(obj, cfg) {
   return b64encode(aesCbcEncrypt(utf8Encode(JSON.stringify(obj)), key, iv));
 }
 
-// 离线源文件；构建时前接现有 Scriptable 的 AES 实现。不会主动发起网络请求。
+// Candidate bridge: ordinary requests are header-only and never modified.
 const STORE = "mengyou_we_loon_v1";
+const BACKUP = STORE + "_pre_split_backup";
 const MARKER = "x-mengyou-widget";
 const TARGET = /^https:\/\/gw2c\.yumeng\.work\/app2c\/(?:water_meter\/list_home_water_meter|electric_meter\/(?:list_home_electric_meter|get_home_electric_meter_info|list_power_day_usage))(?:\?[^#]*)?$/i;
-const cfg = { aesKey: "", aesIv: "" };
-function header(h, name) {
-  const k = Object.keys(h || {}).find(x => x.toLowerCase() === name.toLowerCase());
-  return k === undefined ? "" : String(h[k] || "");
-}
-function del(h, name) { Object.keys(h).forEach(k => { if (k.toLowerCase() === name.toLowerCase()) delete h[k]; }); }
-function read() {
-  try { const v = JSON.parse($persistentStore.read(STORE) || "null"); return v && typeof v === "object" ? v : null; } catch (_) { return null; }
-}
-function valid(v) {
-  return v && /^Bearer\s+\S+$/i.test(v.auth || "") && typeof v.tenant === "string" && typeof v.appId === "string" && v.appId.length > 0 && typeof v.cityId === "string" && v.cityId.length > 0;
-}
+const cfg = {aesKey:"", aesIv:""};
+function keys(h,n) { return Object.keys(h || {}).filter(k => k.toLowerCase() === n.toLowerCase()); }
+function header(h,n) { const k=keys(h,n); return k.length===1 && typeof h[k[0]] === "string" ? h[k[0]] : ""; }
+function del(h,n) { keys(h,n).forEach(k=>delete h[k]); }
+function read() { try { const x=JSON.parse($persistentStore.read(STORE)||"null"); return x && typeof x==="object" && !Array.isArray(x) ? x : null; } catch (_) { return null; } }
+function authValid(v) { return !!v && /^Bearer\s+\S+$/i.test(v.auth || "") && typeof v.tenant === "string"; }
+function field(s) { return typeof s === "string" && s.trim().length>0 && s.length<=256; }
+function complete(v) { return authValid(v) && field(v.appId) && field(v.cityId); }
 function write(v) { return $persistentStore.write(JSON.stringify(v), STORE) === true; }
-function version() { return Date.now().toString(36) + Math.random().toString(36).slice(2); }
-function markerId(h) {
-  const value = header(h, MARKER);
-  return /^loon-v1-[a-z0-9]{8,40}$/.test(value) ? value : "";
+function archive(raw) {
+  if (!raw) return true;
+  const key=$persistentStore.read(BACKUP) ? STORE+"_saved_"+version() : BACKUP;
+  return $persistentStore.write(raw,key) === true;
 }
-function pendingKey(id) {
-  let hash = 0;
-  for (let i = 0; i < id.length; i++) hash = (hash * 31 + id.charCodeAt(i)) >>> 0;
-  return STORE + "_pending_" + (hash % 64);
-}
-function bodyObject(body) {
-  const env = JSON.parse(body);
-  if (!env || typeof env.data !== "string") throw new Error("invalid body");
-  const plain = aesCbcDecrypt(b64decode(env.data), protocolKeys(cfg).key, protocolKeys(cfg).iv);
-  return JSON.parse(utf8Decode(plain));
-}
-function blocked() {
-  return { response: { status: 428, headers: { "Content-Type": "application/json" }, body: '{"code":"LOON_AUTH_MISSING"}' } };
-}
+function version() { return Date.now().toString(36)+Math.random().toString(36).slice(2); }
+function marker(h) { const ks=keys(h,MARKER); return ks.length===1 && typeof h[ks[0]]==="string" && /^loon-v1-[a-z0-9]{8,40}$/.test(h[ks[0]]) ? h[ks[0]] : ""; }
+function bodyObject(body) { const env=JSON.parse(body); if (!env || typeof env.data!=="string") throw Error("body"); const k=protocolKeys(cfg); const obj=JSON.parse(utf8Decode(aesCbcDecrypt(b64decode(env.data),k.key,k.iv))); if (!obj || typeof obj!=="object" || Array.isArray(obj)) throw Error("body"); return obj; }
+function blocked() { return {response:{status:428,headers:{"Content-Type":"application/json"},body:'{"code":"LOON_AUTH_MISSING"}'}}; }
+function pendingKey(id) { return STORE + "_pending_" + id; }
 function run() {
-  let stage = "route";
-  if (!$request || $request.method !== "POST" || !TARGET.test($request.url || "")) { diag("route", "skip", "none"); return {}; }
-  const h = $request.headers || {};
-  const id = markerId(h);
-  const widget = !!id;
+  if (!$request || $request.method!=="POST" || !TARGET.test($request.url||"")) return {};
+  const h=$request.headers||{}, hasMarker=keys(h,MARKER).length>0, id=marker(h);
   if (typeof $response === "undefined") {
-    if (!widget) {
-      const d = { body: false, envelope: false, decrypt: false, auth: false, tenant: false, app: false, city: false, write: false, readback: false, error: "none" };
+    if (!hasMarker) {
       try {
-        d.auth = /^Bearer\s+\S+$/i.test(header(h, "Authorization"));
-        d.tenant = Object.keys(h).some(k => k.toLowerCase() === "x-t-id");
-        d.body = typeof $request.body === "string";
-        if (!d.body) throw "body_type";
-        const env = JSON.parse($request.body);
-        d.envelope = !!env && typeof env.data === "string";
-        if (!d.envelope) throw "envelope";
-        const biz = bodyObject($request.body);
-        d.decrypt = true;
-        const v = { auth: header(h, "Authorization"), tenant: header(h, "x-t-id"), appId: biz.appId, cityId: biz.cityId };
-        d.app = typeof v.appId === "string" && v.appId.length > 0;
-        d.city = typeof v.cityId === "string" && v.cityId.length > 0;
-        if (d.tenant && valid(v)) {
-          const old = read();
-          v.version = valid(old) && old.auth === v.auth && old.tenant === v.tenant && old.appId === v.appId && old.cityId === v.cityId && old.version ? old.version : version();
-          d.write = write(v);
-          const saved = read();
-          d.readback = d.write && valid(saved) && saved.version === v.version;
+        if (keys(h,"authorization").length!==1 || keys(h,"x-t-id").length!==1) return {};
+        let v={auth:header(h,"authorization"),tenant:header(h,"x-t-id")};
+        if (!authValid(v)) return {};
+        const old=read();
+        if (authValid(old) && old.auth===v.auth && old.tenant===v.tenant) {
+          // Keep the entire existing record for an exact credential match.
+          if (old.version) { diag("capture","unchanged","none"); return {}; }
+          v=Object.assign({},old,{version:version()});
+        } else {
+          // Save a one-time recoverable backup before replacing any existing record.
+          const raw=$persistentStore.read(STORE);
+          if (!archive(raw)) return {};
+          v.version=version();
         }
-      } catch (_) { d.error = !d.body ? "body_type" : !d.envelope ? "envelope" : !d.decrypt ? "decrypt" : "store"; }
-      try { console.log("[MengyouDiag-v2] " + JSON.stringify(d)); } catch (_) {}
-      diag("capture", d.readback ? "saved" : "not_saved", d.error !== "none" ? d.error : (!d.auth || !d.tenant || !d.app || !d.city) ? "validation" : !d.write ? "write" : !d.readback ? "readback" : "none");
+        diag("capture",write(v)?"saved":"write_failed","none");
+      } catch (_) { diag("capture","error","store"); }
       return {};
     }
+    if (!id) { diag("widget_request","blocked","marker"); return blocked(); }
     try {
-      stage = "read";
-      const v = read();
-      if (!valid(v)) { diag("widget_request", "blocked", "read"); return blocked(); }
-      stage = "version_write";
-      if (!v.version) { v.version = version(); if (!write(v)) { diag("widget_request", "blocked", "version_write"); return blocked(); } }
-      stage = "body";
-      const biz = bodyObject($request.body);
-      stage = "pending_write";
-      if (!$persistentStore.write(JSON.stringify({id, version: v.version}), pendingKey(id))) { diag("widget_request", "blocked", "pending_write"); return blocked(); }
-      biz.appId = v.appId; biz.cityId = v.cityId;
-      const headers = Object.assign({}, h);
-      del(headers, "Authorization"); del(headers, "x-t-id"); del(headers, "Content-Length");
-      headers.Authorization = v.auth; headers["x-t-id"] = v.tenant;
-      stage = "encrypt";
-      const result = { headers, body: JSON.stringify({ data: encryptBody(biz, cfg) }) };
-      diag("widget_request", "injected", "none");
-      return result;
-    } catch (_) { diag("widget_request", "blocked", stage); return blocked(); }
+      const v=read(); if (!authValid(v)) return blocked();
+      const biz=bodyObject($request.body);
+      if (Object.prototype.hasOwnProperty.call(biz,"__mengyouSetup")) {
+        const x=biz.__mengyouSetup;
+        if (!x || !field(x.appId) || !field(x.cityId)) return blocked();
+        // Setup is explicit foreground input, attached to the current captured credential.
+        if ((v.appId !== x.appId || v.cityId !== x.cityId) && !archive($persistentStore.read(STORE))) return blocked();
+        v.appId=x.appId; v.cityId=x.cityId; v.version=version();
+        if (!write(v)) return blocked();
+        return {response:{status:200,headers:{"Content-Type":"application/json","X-Mengyou-Loon":"v1"},body:'{"code":"200","data":null}'}};
+      }
+      if (!complete(v)) return blocked();
+      if (!v.version) { v.version=version(); if (!write(v)) return blocked(); }
+      biz.appId=v.appId; biz.cityId=v.cityId;
+      const headers=Object.assign({},h); del(headers,"Authorization"); del(headers,"x-t-id"); del(headers,"Content-Length");
+      headers.Authorization=v.auth; headers["x-t-id"]=v.tenant;
+      const body=JSON.stringify({data:encryptBody(biz,cfg)});
+      if (!$persistentStore.write(JSON.stringify({id,version:v.version}),pendingKey(id))) return blocked();
+      diag("widget_request","injected","none"); return {headers,body};
+    } catch (_) { diag("widget_request","blocked","error"); return blocked(); }
   }
-  const rh = $response.headers || {};
-  let responseResult = "skipped";
-  const nt = header(rh, "nt").trim();
+  // Ordinary responses stay untouched. Without a request snapshot, an old nt
+  // cannot safely be associated with the same state version (ABA race).
+  if (!hasMarker || !id) return {};
+  const rh=$response.headers||{};
   try {
-    const old = read();
-    const auth = header(h, "Authorization");
-    const tenant = header(h, "x-t-id");
-    let matched = auth === (old && old.auth) && tenant === (old && old.tenant);
-    if (widget) {
-      const key = pendingKey(id);
-      const pending = JSON.parse($persistentStore.read(key) || "null");
-      matched = !!(pending && pending.id === id && old && pending.version === old.version);
-      if (pending && pending.id === id) $persistentStore.write(undefined, key);
-    }
-    // 请求头在响应阶段可能是原始值；用本机临时版本关联，拒绝覆盖较新的认证。
-    if (valid(old) && matched && /^\S+$/.test(nt) && Number($response.status) >= 200 && Number($response.status) < 300) {
-      old.auth = "Bearer " + nt;
-      old.version = version();
-      responseResult = write(old) ? "updated" : "write_failed";
-    }
-  } catch (_) { responseResult = "error"; }
-  if (!widget) { diag("capture_response", responseResult, responseResult === "error" ? "response" : responseResult === "write_failed" ? "write" : "none"); return {}; }
-  // 不将服务端新 token 交给 Scriptable；标记由组件验证响应脚本是否经过。
-  const headers = Object.assign({}, rh);
-  del(headers, "nt"); del(headers, "x-mengyou-loon");
-  headers["X-Mengyou-Loon"] = "v1";
-  diag("widget_response", responseResult, responseResult === "error" ? "response" : responseResult === "write_failed" ? "write" : "none");
-  return { headers };
-}
-try { result = run(); } catch (_) {
-  diag("dispatch", "error", "unexpected");
-  try { result = (typeof $response === "undefined" && markerId(($request || {}).headers)) ? blocked() : {}; } catch (_) { result = {}; }
-}
-
-} catch (_) {
-  diag("initialization", "error", "unexpected");
-  try {
-    const headers = $request.headers || {};
-    const key = Object.keys(headers).find(k => k.toLowerCase() === "x-mengyou-widget");
-    if (typeof $response === "undefined" && key && /^loon-v1-[a-z0-9]{8,40}$/.test(String(headers[key] || ""))) {
-      result = { response: { status: 428, headers: { "Content-Type": "application/json" }, body: '{"code":"LOON_AUTH_MISSING"}' } };
+    const key=pendingKey(id), p=JSON.parse($persistentStore.read(key)||"null"), old=read();
+    if (p && p.id===id) {
+      $persistentStore.write(undefined,key);
+      const nt=header(rh,"nt").trim();
+      if (complete(old) && old.version===p.version && /^\S+$/.test(nt) && Number($response.status)>=200 && Number($response.status)<300 && old.auth!=="Bearer "+nt) {
+        old.auth="Bearer "+nt; old.version=version(); write(old);
+      }
     }
   } catch (_) {}
+  const headers=Object.assign({},rh); del(headers,"nt"); del(headers,"x-mengyou-loon"); headers["X-Mengyou-Loon"]="v1"; return {headers};
+}
+try { result=run(); } catch (_) { try { result=(typeof $response==="undefined" && keys(($request||{}).headers,MARKER).length) ? blocked() : {}; } catch (_) { result={}; } }
+
+} catch (_) {
+ try { const h=$request.headers||{}; if(typeof $response==='undefined' && Object.keys(h).some(k=>k.toLowerCase()==='x-mengyou-widget')) result={response:{status:428,headers:{'Content-Type':'application/json'},body:'{"code":"LOON_AUTH_MISSING"}'}}; } catch (_) {}
 }
 $done(result);

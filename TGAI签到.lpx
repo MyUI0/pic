@@ -1,5 +1,5 @@
 #!name=Heaizo 自动登录签到
-#!desc=保留完整登录请求，每次最多登录及签到各一次；失败仅报告安全错误码，不永久锁定。真实签名过期仍需从 Telegram 重开。
+#!desc=保留原自动登录；成功业务请求捕获当前会话并优先签到，令牌失效需打开网站更新，不能保证永久有效。
 #!date=2026-11-29
 #!author=AutoScript / local repair
 #!icon=https://chatclient.heaizo.com/favicon.ico
@@ -7,12 +7,12 @@
 
 [Argument]
 arg1 = switch,true,tag=启用每日签到
-arg2 = switch,true,tag=捕获成功登录凭证
+arg2 = switch,true,tag=捕获成功登录与当前会话
 arg3 = input,"0 8 * * *",tag=签到时间
 
 [Script]
 cron {arg3} script-path=https://raw.githubusercontent.com/MyUI0/pic/main/TGAI.js, timeout=40, enable={arg1}, tag=Heaizo自动登录签到
-http-response ^https://chatclient\.heaizo\.com/user/login/fast/login(?:\?.*)?$ script-path=https://raw.githubusercontent.com/MyUI0/pic/main/TGAI.js, requires-body=true, timeout=10, enable={arg2}, tag=Heaizo捕获成功登录
+http-response ^https://chatclient\.heaizo\.com/(?:user/login/fast/login|user/info/detail|user/activity/signIn/h5|chat/daily/task/dailyTaskStatus|user/activity/userActivityList)(?:\?.*)?$ script-path=https://raw.githubusercontent.com/MyUI0/pic/main/TGAI.js, requires-body=true, timeout=10, enable={arg2}, tag=Heaizo捕获登录及会话
 
 [MITM]
 hostname = chatclient.heaizo.com

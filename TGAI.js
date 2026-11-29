@@ -6,7 +6,7 @@
   'use strict';
   var BASE = 'https://chatclient.heaizo.com', PATH = '/user/login/fast/login';
   var KEY = 'heaizo_login_v3', finished = false;
-  function end() { if (!finished) { finished = true; $done(); } }
+  function end() { if (!finished) { finished = true; if (typeof $request !== 'undefined') $done({}); else $done(); } }
   function notify(title, message) { $notification.post('Heaizo自动登录签到', title, message); }
   function parse(s) { try { return JSON.parse(s); } catch (_) { return null; } }
   function text(s) { return typeof s === 'string' && !/[\r\n]/.test(s) ? s : ''; }

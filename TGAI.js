@@ -1,10 +1,10 @@
-/* Heaizo automatic Telegram-signature login + temporary current-session check-in.
- * Credentials stay in local storage only; neither signature nor token is perpetual.
+/* Heaizo automatic Telegram-signature login.
+ * Credentials stay in local storage only; the signature is not perpetual.
  */
 (function () {
   'use strict';
   var BASE = 'https://chatclient.heaizo.com', PATH = '/user/login/fast/login';
-  var KEY = 'heaizo_login_v3', SESSION_KEY = 'heaizo_current_session_v1', finished = false;
+  var KEY = 'heaizo_login_v3', finished = false;
   function end() { if (!finished) { finished = true; if (typeof $request !== 'undefined') $done({}); else $done(); } }
   function notify(title, message) { $notification.post('Heaizo自动登录签到', title, message); }
   function parse(s) { try { return JSON.parse(s); } catch (_) { return null; } }
@@ -26,30 +26,7 @@
     return s && s.version === 3 && bodyValid(b) && String(b.platId) === s.platId &&
       s.headers && typeof s.headers === 'object' && typeof s.capturedAt === 'number';
   }
-  function captureSession() {
-    if (!/^https:\/\/chatclient\.heaizo\.com\/(?:user\/info\/detail|user\/activity\/signIn\/h5|chat\/daily\/task\/dailyTaskStatus|user\/activity\/userActivityList)(?:\?[^#]*)?$/.test($request.url || '') ||
-        String($request.method).toUpperCase() !== 'POST' || typeof $response === 'undefined' || !ok($response)) return;
-    var result = parse($response.body), h = normalize($request.headers);
-    if (!result || result.code !== 1 || !h.token || !/^[A-Za-z0-9_-]+$/.test(h.platid || '')) return;
-    if (h.origin && h.origin !== BASE) return;
-    if (h.referer && !/^https:\/\/chatclient\.heaizo\.com\//.test(h.referer)) return;
-    var captured = {};
-    ['accept','accept-language','origin','referer','user-agent','cookie',
-      'sec-fetch-dest','sec-fetch-mode','sec-fetch-site'].forEach(function (k) { if (h[k]) captured[k] = h[k]; });
-    var previous = parse($persistentStore.read(SESSION_KEY));
-    var snapshot = {version:1, token:h.token, platId:h.platid, headers:captured, capturedAt:Date.now()};
-    if (!$persistentStore.write(JSON.stringify(snapshot), SESSION_KEY)) {
-      notify('会话保存失败', '请检查 Loon 本地存储，再打开网站产生成功请求。'); return;
-    }
-    if (!validCurrent(previous)) notify('当前会话已捕获', '将优先使用当前会话签到；令牌失效时请打开网站刷新会话。');
-  }
-  function validCurrent(s) {
-    return s && s.version === 1 && text(s.token) && typeof s.platId === 'string' &&
-      /^[A-Za-z0-9_-]+$/.test(s.platId) && s.headers && typeof s.headers === 'object' &&
-      typeof s.capturedAt === 'number';
-  }
   function capture() {
-    captureSession();
     if (!/^https:\/\/chatclient\.heaizo\.com\/user\/login\/fast\/login(?:\?[^#]*)?$/.test($request.url || '') ||
         String($request.method).toUpperCase() !== 'POST' || typeof $response === 'undefined' || !ok($response)) return;
     var result = parse($response.body), b = parse($request.body), h = normalize($request.headers);
@@ -74,42 +51,14 @@
       try { capture(); } catch (_) { notify('捕获失败', '请重新从 Telegram 打开并完成登录。'); }
       end(); return;
     }
-    var currentRaw = $persistentStore.read(SESSION_KEY), active = parse(currentRaw);
-    if (validCurrent(active)) {
-      var currentHeaders = normalize(active.headers);
-      currentHeaders.platid = active.platId;
-      currentHeaders.token = active.token;
-      currentHeaders['x-timestamp'] = String(Date.now());
-      $httpClient.post({'auto-redirect':false, url:BASE + '/user/activity/signIn/h5', headers:currentHeaders, body:'', timeout:10000},
-        function (err, r, data) {
-          try {
-            var res = parse(data);
-            var detail = failure(err, r, res, res && typeof res.data === 'number' && isFinite(res.data));
-            if (!err && ok(r) && res && res.code === 0 && typeof res.msg === 'string' && /已签到|重复/.test(res.msg))
-              notify('今日已签到', '无需重复操作。');
-            else if (detail) {
-              var auth = !err && ((status(r) === 401 || status(r) === 403) ||
-                (ok(r) && res && (res.code === 401 || (res.code === 400 &&
-                (res.msg === '登录令牌已过期' || res.msg === '无效的登录令牌')))));
-              notify('当前会话签到未确认', detail + (auth ? ' 请打开网站产生成功请求以更新会话；不会尝试身份未关联的旧登录。' : ''));
-            } else notify('签到成功', '今日获得 ' + res.data + ' 积分');
-          } catch (_) { notify('签到未确认', 'category=processing；处理响应失败，未重复请求。'); }
-          finally { end(); }
-        });
-      return;
-    }
-    if (currentRaw && !validCurrent(active)) {
-      notify('当前会话不可用', '请打开网站产生成功请求以重新捕获；不会尝试身份未关联的旧登录。');
-      end(); return;
-    }
     var original = $persistentStore.read(KEY), session = parse(original);
     if (!valid(session)) {
-      notify('需要捕获会话或登录', '请开启捕获，在已登录网站产生成功请求；或从 Telegram 打开并完成登录。旧版部分字段不会混合迁移。');
+      notify('需要捕获 TG 登录凭证', '请开启登录捕获，从 Telegram 打开网站并完成实际登录；网站未发出登录请求时无法捕获。旧版部分字段不会迁移。');
       end(); return;
     }
     // Legacy lock/cooldown flags are ignored; never discard the captured body/token.
     delete session.blocked; delete session.retryAfter;
-    function current() { return $persistentStore.read(KEY) === original && $persistentStore.read(SESSION_KEY) === currentRaw; }
+    function current() { return $persistentStore.read(KEY) === original; }
     function save() {
       if (!current()) return false;
       var next = JSON.stringify(session);

@@ -1,0 +1,13 @@
+#!name=拼多多百亿补贴打卡
+#!desc=登录后打开百亿补贴会员打卡页获取凭证。每天 08:18 自动打卡，抽奖日跳过。仅支持单账号，需开启脚本和 MITM。
+#!author=ZenmoFeiShi（原脚本）
+#!homepage=https://github.com/ZenmoFeiShi/Qx/blob/2d74749ffced46f25196dafe82f0568abadff48f/pdddk.js
+
+[Script]
+http-request ^https://m\.pinduoduo\.net/ script-path=https://raw.githubusercontent.com/MyUI0/pic/main/pdddk.js, requires-body=false, timeout=10, tag=拼多多网页凭证
+http-request ^https://api\.pinduoduo\.com/api/ script-path=https://raw.githubusercontent.com/MyUI0/pic/main/pdddk.js, requires-body=false, timeout=10, tag=拼多多接口凭证
+http-request ^https://mobile\.yangkeduo\.com/ script-path=https://raw.githubusercontent.com/MyUI0/pic/main/pdddk.js, requires-body=false, timeout=10, tag=拼多多移动页凭证
+cron "18 8 * * *" script-path=https://raw.githubusercontent.com/MyUI0/pic/main/pdddk.js, timeout=75, tag=拼多多每日打卡
+
+[MITM]
+hostname = m.pinduoduo.net, api.pinduoduo.com, mobile.yangkeduo.com

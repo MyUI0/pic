@@ -347,9 +347,9 @@ function saveAuthFromRequest() {
 
 function saveAuthFromResponse() {
   // 只读取成功登录响应，绝不读取/保存登录请求体。
-  if (MODE !== 'capture' || typeof $request === 'undefined' ||
-      String($request.method || '').toUpperCase() !== 'POST' ||
-      !/^https:\/\/zuhu\.kuka001\.com\/api\/login\/userSess(?:\?[^#]*)?$/i.test(String($request.url || ''))) {
+  const route = typeof $request !== 'undefined' && String($request.url || '').match(
+    /^https:\/\/zuhu\.kuka001\.com\/api\/login\/(userSess|userTick|WxPhoneNumber)(?:\?[^#]*)?$/);
+  if (MODE !== 'capture' || !route || String($request.method || '').toUpperCase() !== 'POST') {
     $done({});
     return;
   }
@@ -366,7 +366,11 @@ function saveAuthFromResponse() {
   const openId = getHeader(headers, 'openId');
   const uid = sessionUid(data);
   const headerUid = getHeader(headers, 'uid');
-  if (!openId || !uid || (headerUid && headerUid !== uid)) {
+  const quick = route[1] !== 'userSess';
+  if (!openId || !uid || (headerUid && headerUid !== uid) ||
+      (data.openId !== undefined && data.openId !== openId) ||
+      (quick && (!validToken(data.refreshToken) || !data.userInfo ||
+        sessionUid({userId: data.userInfo.id}) !== uid))) {
     $done({});
     return;
   }
@@ -492,8 +496,8 @@ function assertCurrent(auth) {
 function validToken(value) { return typeof value === 'string' && !!value && !/\s/.test(value); }
 function commitSession(auth, data, requireUid) {
   if (!data || !validToken(data.token)) stopAuth('failed');
-  const uid = requireUid ? sessionUid(data) :
-    (['string', 'number'].includes(typeof data.userId) ? String(data.userId) : '');
+  const uid = sessionUid(data);
+  if (data.userInfo && data.userInfo.id !== undefined && String(data.userInfo.id) !== String(auth.uid)) stopAuth('changed');
   if (requireUid && !uid) stopAuth('failed');
   if (uid && uid !== String(auth.uid)) stopAuth('changed');
   if (data.userId !== undefined && !uid) stopAuth('failed');
@@ -549,7 +553,7 @@ async function recoverAuth(auth) {
       assertCurrent(auth);
       if (validToken(auth.refreshToken)) {
         const result = await sendRequest('POST', `${BASE}/api/auth/refresh`,
-          {refreshToken: auth.refreshToken}, {'content-type': 'application/json;charset=utf-8'});
+          {refreshToken: auth.refreshToken}, {'content-type': 'application/json;charset=utf-8'}, 12000);
         assertCurrent(auth);
         if (result.ok) {
           commitSession(auth, result.json.data || result.json, false);
@@ -573,7 +577,10 @@ async function request(method, url, body, auth) {
   // Source checks expiry before dispatch, with seconds/milliseconds normalization.
   const expire = normalizeExpire(auth.expire);
   let recovered = false;
-  if (expire && Date.now() > expire) { await recoverAuth(auth); recovered = true; }
+  if (expire ? Date.now() > expire : validToken(auth.refreshToken)) {
+    await recoverAuth(auth);
+    recovered = true;
+  }
   assertCurrent(auth);
   const sentToken = auth.token;
   let result = await sendRequest(method, url, body, buildHeaders(auth, url));
@@ -590,7 +597,7 @@ async function request(method, url, body, auth) {
   if (authRejected(result)) stopAuth('exhausted');
   return result;
 }
-function sendRequest(method, url, body, headers) {
+function sendRequest(method, url, body, headers, timeout = 15000) {
   return new Promise(resolve => {
     let settled = false;
     const finish = result => {
@@ -600,8 +607,8 @@ function sendRequest(method, url, body, headers) {
       resolve(result);
     };
     const failure = {ok: false, status: 0, error: true, json: null};
-    const timer = setTimeout(() => finish(failure), 15000);
-    const options = {url, headers, timeout: 15000, 'auto-redirect': false,
+    const timer = setTimeout(() => finish(failure), timeout);
+    const options = {url, headers, timeout, 'auto-redirect': false,
       'auto-cookie': false, insecure: false}; // Loon HTTP timeout is milliseconds.
     if (body !== undefined && body !== null) options.body = typeof body === 'string' ? body : JSON.stringify(body);
     try {
@@ -639,29 +646,24 @@ async function queryChannel(auth, type) {
 }
 
 async function doSign(auth) {
-  const before = await queryChannel(auth, TASKS.sign.type);
-
-  if (before.ok && before.surplusCount <= 0) {
-    return `签到: 今日已完成，已得 ${before.acquiredPoint}`;
+  const url = `${BASE}/market/userSignRecord/querySignRes?signDate=${today()}`;
+  const status = async () => {
+    const res = await request('GET', url, null, auth);
+    return res.ok && res.json.data !== undefined ? Boolean(res.json.data) : null;
+  };
+  const signed = await status();
+  if (signed === null) return '签到: 状态查询失败，未提交';
+  let text = '签到: 今日已完成';
+  if (!signed) {
+    const result = await request('POST', `${BASE}/market/userSignRecord/sign`, {}, auth);
+    // 提交超时也只读回状态，不重复提交。
+    const confirmed = await status();
+    if (confirmed === null) return '签到: 提交后状态未知，请在小程序核实';
+    if (!confirmed) return '签到: 未确认完成，请在小程序检查签到条件';
+    if (result.ok) text = '签到: 成功';
   }
-
-  const result = await request(
-    'POST',
-    `${BASE}/market/userSignRecord/sign`,
-    {},
-    auth
-  );
-
-  if (!result.ok) {
-    const message = resultMessage(result, '失败');
-    if (/已签到|重复签到|无需重复/i.test(message)) {
-      return `签到: 今日已签到 (${message})`;
-    }
-    return `签到: 失败 (${message})`;
-  }
-
-  const after = await queryChannel(auth, TASKS.sign.type);
-  return after.ok ? `签到: 成功，今日已得 ${after.acquiredPoint}` : '签到: 成功';
+  const points = await queryChannel(auth, TASKS.sign.type);
+  return points.ok ? `${text}，今日已得 ${points.acquiredPoint}` : text;
 }
 
 async function doAd(auth, type, name) {
@@ -712,10 +714,10 @@ async function queryBalance(auth) {
     auth
   );
 
-  if (!result.ok || !Array.isArray(result.json.data) || !result.json.data[0]) return '';
-
-  const account = result.json.data[0];
-  return `当前积分: ${account.amount || '-'}，已用: ${account.usedAmount || '-'}`;
+  if (!result.ok || !Array.isArray(result.json.data)) return '';
+  const account = result.json.data.find(item => item && String(item.pointId) === '1');
+  if (!account) return '';
+  return `当前积分: ${account.amount ?? '-'}，已用: ${account.usedAmount ?? '-'}`;
 }
 
 async function main() {

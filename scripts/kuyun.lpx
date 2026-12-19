@@ -14,8 +14,10 @@ autoLogin = switch,false,tag=密码登录后备,desc=刷新不可用或明确失
 mobile = input,"",type=string,tag=登录账号,desc=仅本地手填 不从抓包读取
 password = input,"",type=string,tag=普通登录密码,desc=源码仅去除首尾空白 不做MD5；旧API密码值请清空重填；明文勿分享
 
+ads = switch,false,tag=启用广告任务,desc=默认关闭。关闭时不查询或领取视频及点击奖励，保留每日签到和积分查询。
+
 [Script]
-cron ${arg3} then script("https://raw.githubusercontent.com/MyUI0/pic/refs/heads/main/scripts/kuyun.js", {${autoLogin}, ${mobile}, ${password}}) with timeout=240, enable=${arg1}, tag="酷云每日签到"
+cron ${arg3} then script("https://raw.githubusercontent.com/MyUI0/pic/refs/heads/main/scripts/kuyun.js", {${autoLogin}, ${mobile}, ${password}, ${ads}}) with timeout=240, enable=${arg1}, tag="酷云每日签到"
 request if ${url} ~= /^https:\/\/zuhu\.kuka001\.com\/(?:market|api)\// then script("https://raw.githubusercontent.com/MyUI0/pic/refs/heads/main/scripts/kuyun.js") with requires_body=false, timeout=10, enable=${arg2}, tag="酷云自动抓包更新凭证"
 response if ${url} ~= /^https:\/\/zuhu\.kuka001\.com\/api\/login\/(?:userSess|userTick|WxPhoneNumber)(?:\?[^#]*)?$/ then script("https://raw.githubusercontent.com/MyUI0/pic/refs/heads/main/scripts/kuyun.js") with requires_body=true, timeout=10, enable=${arg2}, tag="酷云登录响应更新凭证"
 

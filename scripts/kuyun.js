@@ -439,9 +439,22 @@ function apiSuccess(json) {
 
 function resultMessage(result, fallback) {
   // 不透传服务端 msg/message/raw 或网络异常，避免回显认证与个人数据。
-  if (result && (result.status === 401 || result.status === 403)) return '认证失败，请重新登录并捕获凭证';
-  if (result && result.error) return '网络请求失败';
-  return fallback;
+  if (!result || result.error) return '网络请求失败或超时';
+  const http = /^[1-5]\d{2}$/.test(String(result.status)) ? result.status : '?';
+  const code = result.json && result.json.code;
+  const reason = rewardReason(result.json && (result.json.msg || result.json.message));
+  return `${reason || fallback} HTTP=${http} code=${/^-?\d{1,6}$/.test(String(code)) ? code : '?'}`;
+}
+
+function rewardReason(msg) {
+  if (typeof msg !== 'string') return '';
+  if (/频繁|间隔|冷却|稍后再/.test(msg)) return '请求过快或冷却中';
+  if (/上限|次数用完|次数不足/.test(msg)) return '次数受限';
+  if (/已领|重复/.test(msg)) return '已领或重复请求';
+  if (/签名/.test(msg)) return '签名校验异常';
+  if (/广告|视频|观看|点击/.test(msg)) return '广告任务条件限制';
+  if (/资格|条件/.test(msg)) return '领取条件受限';
+  return '';
 }
 
 const LOGIN_ERRORS = {
@@ -634,14 +647,16 @@ async function queryChannel(auth, type) {
     return { ok: false, msg: resultMessage(result, '查询失败') };
   }
 
-  const item = Array.isArray(result.json.data) ? result.json.data[0] : null;
-  if (!item) return { ok: false, msg: '无任务数据' };
-
+  const rows = Array.isArray(result.json.data) ? result.json.data : [];
+  const item = rows.find(row => row && Number(row.dictType) === type) ||
+    (rows.length === 1 && rows[0]?.dictType == null ? rows[0] : null);
+  if (!item) return { ok: false, msg: '无匹配任务数据' };
+  const amount = v => /^\d+(?:\.\d+)?$/.test(String(v)) && Number.isFinite(Number(v)) ? Number(v) : null;
   return {
-    ok: true,
-    surplusCount: Number(item.surplusCount || 0),
-    acquiredPoint: String(item.acquiredPoint || '0'),
-    singlePoints: Number(item.singlePoints || 0),
+    ok: true, eligible: item.isResume === 1 || item.isResume === '1',
+    reason: rewardReason(item.errMsg), surplusCount: amount(item.surplusCount),
+    acquiredPoint: amount(item.acquiredPoint),
+    singlePoints: amount(item.singlePoints ?? item.points ?? item.point ?? item.amount),
   };
 }
 
@@ -659,26 +674,31 @@ async function doSign(auth) {
     // 提交超时也只读回状态，不重复提交。
     const confirmed = await status();
     if (confirmed === null) return '签到: 提交后状态未知，请在小程序核实';
-    if (!confirmed) return '签到: 未确认完成，请在小程序检查签到条件';
+    if (!confirmed) return '签到: ' + (result.ok ? '未确认完成，请在小程序检查签到条件' : resultMessage(result, '提交失败'));
     if (result.ok) text = '签到: 成功';
   }
   const points = await queryChannel(auth, TASKS.sign.type);
-  return points.ok ? `${text}，今日已得 ${points.acquiredPoint}` : text;
+  if (!points.ok) return `${text}，积分未知（${points.msg}）`;
+  if (points.acquiredPoint > 0) return `${text}，今日已得 ${points.acquiredPoint}`;
+  const reward = points.singlePoints == null ? '' : `，单次奖励 ${points.singlePoints}`;
+  return text + reward + (points.acquiredPoint === 0 ? '，渠道累计 0，未确认入账' : '，积分未知');
 }
 
 async function doAd(auth, type, name) {
   const logs = [];
   let task = await queryChannel(auth, type);
 
-  if (!task.ok) return `${name}: 查询失败 (${task.msg})`;
-  if (task.surplusCount <= 0) return `${name}: 今日已完成，已得 ${task.acquiredPoint}`;
-
+  if (!task.ok) return `${name}: ${task.msg}`;
+  const total = () => task.acquiredPoint == null ? '积分未知' : `今日已得 ${task.acquiredPoint}`;
+  if (task.surplusCount === 0) return `${name}: 无剩余次数，${total()}`;
+  if (task.surplusCount == null) return `${name}: 次数未知，${total()}`;
+  if (!task.eligible) return `${name}: 暂不可领（${task.reason || '未确认资格'}），${total()}`;
+  // 点击奖励绑定小程序内本次播放的真实点击记录。
+  if (type === TASKS.adClick.type) return `${name}: 需在小程序内完成点击，剩余 ${task.surplusCount} 次，${total()}`;
   const count = Math.min(task.surplusCount, MAX_AD_LOOP);
 
   for (let index = 0; index < count; index++) {
-    const body = type === TASKS.adClick.type
-      ? { type, uuid: uuid() }
-      : { type };
+    const body = { type };
 
     const result = await request(
       'POST',
@@ -687,23 +707,16 @@ async function doAd(auth, type, name) {
       auth
     );
 
-    if (!result.ok) {
-      logs.push(`第${index + 1}次失败: ${resultMessage(result, '领取失败')}`);
-      break;
-    }
-
-    const data = result.json.data || {};
-    logs.push(`+${data.points || task.singlePoints || 0}`);
-
-    if (index + 1 < count && AD_DELAY > 0) await sleep(AD_DELAY);
-
+    const before = task.acquiredPoint;
+    if (!result.ok) logs.push(resultMessage(result, '领取失败'));
     task = await queryChannel(auth, type);
-    if (!task.ok || task.surplusCount <= 0) break;
+    if (!task.ok) { logs.push(`复查失败（${task.msg}）`); break; }
+    if (before != null && task.acquiredPoint > before) logs.push(`+${task.acquiredPoint - before}`);
+    else { logs.push('未确认入账'); break; }
+    if (!result.ok || !task.eligible || !(task.surplusCount > 0)) break;
+    if (index + 1 < count && AD_DELAY > 0) await sleep(AD_DELAY);
   }
-
-  const after = await queryChannel(auth, type);
-  const total = after.ok ? after.acquiredPoint : '?';
-  return `${name}: ${logs.join(', ') || '无新增'}，今日已得 ${total}`;
+  return `${name}: ${logs.join('，') || '无新增'}，${total()}`;
 }
 
 async function queryBalance(auth) {

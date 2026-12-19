@@ -738,8 +738,10 @@ async function main() {
   const results = [];
 
   results.push(await doSign(auth));
-  results.push(await doAd(auth, TASKS.adView.type, TASKS.adView.name));
-  results.push(await doAd(auth, TASKS.adClick.type, TASKS.adClick.name));
+  if (ARG.ads === true) {
+    results.push(await doAd(auth, TASKS.adView.type, TASKS.adView.name));
+    results.push(await doAd(auth, TASKS.adClick.type, TASKS.adClick.name));
+  }
 
   const balance = await queryBalance(auth);
   if (balance) results.push(balance);

@@ -6,6 +6,14 @@ const page = origin + '/tandy_vase.html?__rp_name=xbrand_points_landing&_pdd_fs=
 const hint = '请登录拼多多并打开百亿补贴会员打卡页';
 const notify = (title, text = '') => $notification.post('拼多多打卡', title, text);
 
+function captureEnabled() {
+  if (typeof $argument === 'object' && $argument !== null) {
+    return $argument.capture !== false && String($argument.capture).toLowerCase() !== 'false';
+  }
+  if (typeof $argument === 'string' && /(?:^|&)capture=(?:false|0)(?:&|$)/i.test($argument)) return false;
+  return true;
+}
+
 function capture(req, raw) {
   if (!/^https:\/\/(m\.pinduoduo\.net\/|api\.pinduoduo\.com\/api\/|mobile\.yangkeduo\.com\/)/.test(req.url)) return;
   const h = Object.create(null), c = Object.create(null);
@@ -96,7 +104,10 @@ function summary(info, old) {
 
 async function run() {
   const raw = $persistentStore.read(key) || '{}';
-  if (typeof $request !== 'undefined' && $request) return capture($request, raw);
+  if (typeof $request !== 'undefined' && $request) {
+    if (!captureEnabled()) return $done({});
+    return capture($request, raw);
+  }
   const s = JSON.parse(raw);
   if (!s.uid || !s.token) return notify('登录凭证缺失或不完整', hint);
   const before = analyze(await post(s));

@@ -1,30 +1,13 @@
-// Personal local pair. No network calls or logging.
-(function(){
-const STORE='my.meter.link.2', MARK='x-my-meter-pair';
-const TARGET=/^https:\/\/gw2c\.yumeng\.work\/app2c\/(?:water_meter\/list_home_water_meter|electric_meter\/(?:list_home_electric_meter|list_consumption_history|list_power_day_usage))$/;
-function ks(h,n){return Object.keys(h||{}).filter(k=>k.toLowerCase()===n);}
-function get(h,n){const k=ks(h,n);return k.length===1&&typeof h[k[0]]==='string'?h[k[0]]:'';}
-function del(h,n){ks(h,n).forEach(k=>delete h[k]);}
-function read(){try{let v=JSON.parse($persistentStore.read(STORE)||'null');return v&&typeof v==='object'&&!Array.isArray(v)?v:null;}catch(_){return null;}}
-function validAuth(v){return !!v&&typeof v.auth==='string'&&/^Bearer\s+\S+$/i.test(v.auth)&&typeof v.tenant==='string';}
-
-function run(){
- if($request.method!=='POST'||!TARGET.test($request.url))return {};
- const h=$request.headers||{};
- if(!ks(h,MARK).length){
-   if(!/\/list_home_(water|electric)_meter$/.test($request.url))return {};
-   if(!get(h,'referer').startsWith('https://servicewechat.com/wx778a77b7c99f03bf/'))return {};
-   const next={auth:get(h,'authorization'),tenant:get(h,'x-t-id')};
-   if(validAuth(next))$persistentStore.write(JSON.stringify(next),STORE);
-   return {};
- }
- if(get(h,MARK)!=='b98ea6f0d6340ebb00b45d56e43c65f36ec69a587d369d48'||ks(h,'authorization').length)return blocked();
- const v=read();if(!validAuth(v))return blocked();
- const headers=Object.assign({},h);del(headers,MARK);del(headers,'x-t-id');
- headers.Authorization=v.auth;headers['x-t-id']=v.tenant;
- return {headers};
-}
-function blocked(){return {response:{status:428,headers:{'Content-Type':'application/json'},body:'{"code":428}'}}}
-let result={};try{result=run()}catch(e){if(ks($request.headers||{},MARK).length)result=blocked()}
-$done(result);
+// Loon · Meter entry 1.0
+(function () {
+  if ($request.method !== 'GET' || $request.url !== 'http://my-meter.invalid/') {
+    $done({});
+    return;
+  }
+  var page = '<!doctype html><html lang="zh-CN"><meta charset="utf-8">' +
+    '<meta name="viewport" content="width=device-width,initial-scale=1"><title>萌友水电</title>' +
+    '<style>body{font:16px -apple-system,sans-serif;color:#e1fff7;background:#102839;margin:14vh 8vw}small{color:#79e6bf}p{line-height:1.7;color:#bdd0d9}a{display:inline-block;margin-top:16px;border-radius:16px;background:#79e6bf;color:#102839;padding:14px 22px;text-decoration:none;font-weight:600}</style>' +
+    '<small>●　远程脚本已加载　·　1.0</small><h1>萌友水电</h1><p>请确认 Scriptable 中的脚本名称为 Meter。登录和水电查询都在组件内完成。</p>' +
+    '<a href="scriptable:///run?scriptName=Meter">打开水电组件 ↗</a></html>';
+  $done({response:{status:200,headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'},body:page}});
 })();

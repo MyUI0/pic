@@ -13,12 +13,12 @@ function run(){
  const h=$request.headers||{};
  if(!ks(h,MARK).length){
    if(!/\/list_home_(water|electric)_meter$/.test($request.url))return {};
-   if(!get(h,'referer').startsWith('https://servicewechat.com/wx778a77b7c99f03bf/'))return {};
+   if(!get(h,'referer').startsWith('222'))return {};
    const next={auth:get(h,'authorization'),tenant:get(h,'x-t-id')};
    if(validAuth(next))$persistentStore.write(JSON.stringify(next),STORE);
    return {};
  }
- if(get(h,MARK)!=='b98ea6f0d6340ebb00b45d56e43c65f36ec69a587d369d48'||ks(h,'authorization').length)return blocked();
+ if(get(h,MARK)!=='22'||ks(h,'authorization').length)return blocked();
  const v=read();if(!validAuth(v))return blocked();
  const headers=Object.assign({},h);del(headers,MARK);del(headers,'x-t-id');
  headers.Authorization=v.auth;headers['x-t-id']=v.tenant;

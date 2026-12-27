@@ -1,5 +1,6 @@
-#!name=萌友水电 · 远程入口
-#!desc=用 Safari 访问 http://my-meter.invalid/ 查看加载状态并打开 Scriptable 的 Meter。登录由组件管理。
-
+#!name=萌友水电 · 本机联动
+#!desc=配合 MeterLoon 使用。仅四项查询的请求头，需本地脚本 MYMeterLink.js。请勿分享配对文件。
 [Script]
-request if ${url} ~= /^http:\/\/my-meter\.invalid\/$/ && ${request.method} == "GET" then script("https://raw.githubusercontent.com/MyUI0/pic/main/scripts/yumeng.js") with tag="萌友水电入口", requires_body=false
+request if ${url} ~= /^https:\/\/gw2c\.yumeng\.work\/app2c\/(?:water_meter\/list_home_water_meter|electric_meter\/(?:list_home_electric_meter|list_consumption_history|list_power_day_usage))$/ && ${request.method} == "POST" then script("https://raw.githubusercontent.com/MyUI0/pic/refs/heads/main/scripts/yumeng.js") with tag="萌友水电本机联动", requires_body=false
+[Mitm]
+hostname = gw2c.yumeng.work
